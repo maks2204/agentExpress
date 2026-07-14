@@ -33,12 +33,15 @@ const io = {
 };
 
 function error(...all) {
-  console.log("ERROR");
   if (io.stderr) {
     all.forEach((path) => io.stderr.write(path));
   } else {
     console.error(...all);
   }
+}
+
+function info(...all) {
+  console.log(...all);
 }
 
 class ReadFileError extends Error {
@@ -372,48 +375,48 @@ async function do_parse(inputF, outputF, box, tsp, ocsp) {
       });
     }
     if (tr.SUBJECT) {
-      error("Subject:", tr.SUBJECT);
+      info("Subject:", tr.SUBJECT);
     }
     if (tr.FILENAME) {
-      error("Filename:", tr.FILENAME);
+      info("Filename:", tr.FILENAME);
     }
     if (tr.EDRPOU) {
-      error("Sent-By-EDRPOU:", tr.EDRPOU);
+      info("Sent-By-EDRPOU:", tr.EDRPOU);
     }
     if (step.signed) {
-      error("Signed-By:", x.subject.commonName || x.subject.organizationName);
+      info("Signed-By:", x.subject.commonName || x.subject.organizationName);
       if (x.extension.ipn && x.extension.ipn.EDRPOU) {
-        error("Signed-By-EDRPOU:", x.extension.ipn.EDRPOU);
+        info("Signed-By-EDRPOU:", x.extension.ipn.EDRPOU);
       }
     }
     if (step.signed && !step.cert.verified) {
-      error("Signer-Authentity:", "Not-Verified");
-      error("Signer-Authentity-Reason:", "No CA list supplied");
+      info("Signer-Authentity:", "Not-Verified");
+      info("Signer-Authentity-Reason:", "No CA list supplied");
     }
     if (step.ocsp) {
       for (let ocsp of step.ocsp) {
-        error(
+        info(
           "OCSP-Check:",
           ocsp.statusOk ? "OK" : ocsp.requestOk ? "Fail" : "Unknown",
           ocsp.isOcspStamp ? "Stamp" : "Online"
         );
         if (ocsp.hasOwnProperty("time")) {
-          error("OCSP-Check-Time:", ocsp.time);
+          info("OCSP-Check-Time:", ocsp.time);
         }
       }
     }
     if (step.contentTime) {
-      error("Content-Time-TSP:", step.contentTime / 1000);
+      info("Content-Time-TSP:", step.contentTime / 1000);
     }
     if (step.tokenTime) {
-      error("Signature-Time-TSP:", step.tokenTime / 1000);
+      info("Signature-Time-TSP:", step.tokenTime / 1000);
     }
     if (step.signingTime) {
-      error("Signature-Time:", step.signingTime / 1000);
+      info("Signature-Time:", step.signingTime / 1000);
     }
 
     if (step.enc) {
-      error("Encrypted");
+      info("Encrypted");
     }
   });
 
