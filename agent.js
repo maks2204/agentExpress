@@ -12,6 +12,9 @@ const Certificate = jk.models.Certificate;
 const Priv = jk.models.Priv;
 const Box = jk.Box;
 
+// jkurwa 1.22.x references its public API as a global while decoding JKS keys.
+global.jk = jk;
+
   //EXPRESS JS
   const express = require('express')
   const app = express()
@@ -38,17 +41,26 @@ function error(...all) {
   }
 }
 
-class ReadFileError extends Error {}
+class ReadFileError extends Error {
+  constructor(filename, cause) {
+    super(`Cannot read file "${filename}": ${cause.message}`);
+    this.name = "ReadFileError";
+    this.code = cause.code;
+    this.filename = filename;
+    this.cause = cause;
+  }
+}
 
 function readFile(filename) {
   return new Promise((resolve, reject) => {
     fs.readFile(filename, (err, data) => {
       if (err) {
-        error("read file", err.toString());
-        reject(new ReadFileError());
-      } else {
-        resolve(data);
+        console.error(`Cannot read file "${filename}":`, err);
+        reject(new ReadFileError(filename, err));
+        return;
       }
+
+      resolve(data);
     });
   });
 }
@@ -129,8 +141,18 @@ async function get_local_box(key, cert, ca) {
   return box;
 }
 
-app.post('/sign', express.json({limit: '50MB'}), async (req, res) => {
-  let argv = {
+app.post('/sign', express.json({ limit: '50MB' }), async (req, res) => {
+  const requiredFields = ['keyname', 'certname', 'keypass', 'data'];
+  const missingFields = requiredFields.filter(
+    (field) => typeof req.body?.[field] !== 'string' || req.body[field].length === 0
+  );
+  if (missingFields.length > 0) {
+    return res.status(400).json({
+      error: `Missing or invalid string fields: ${missingFields.join(', ')}`,
+    });
+  }
+
+  const argv = {
     sign: true,
     key: req.body.keyname + ':' + req.body.keypass,
     cert: req.body.certname,
@@ -140,59 +162,73 @@ app.post('/sign', express.json({limit: '50MB'}), async (req, res) => {
     tsp: 'signature',
     role: 'other',
     detached: false,
-  }
-  try{
-  box = await get_local_box(argv.key, argv.cert, argv.ca_path);
-  ret = await do_sc(
-    argv.sign,
-    argv.crypt,
-    box,
-    argv.input,
-    argv.output,
-    argv.upload_url,
-    argv.recipient_cert,
-    argv.edrpou,
-    argv.email,
-    argv.filename,
-    argv.tax,
-    argv.detached,
-    argv.role,
-    tsp_arg(argv.tsp),
-    argv.ocsp,
-    argv.include_chain,
-    argv.encode_win,
-    argv.time && Number(argv.time),
-    res,
-    req.body.data
-  );
-  }
-  catch (e) {
-    res.status(500).send(e.message);
-  }
-})
+  };
 
-app.post('/unsign', express.json({limit: '50MB'}), async (req, res) => {
-  let argv = {
+  try {
+    const box = await get_local_box(argv.key, argv.cert, argv.ca_path);
+
+    const ret = await do_sc(
+      argv.sign,
+      argv.crypt,
+      box,
+      argv.input,
+      argv.output,
+      argv.upload_url,
+      argv.recipient_cert,
+      argv.edrpou,
+      argv.email,
+      argv.filename,
+      argv.tax,
+      argv.detached,
+      argv.role,
+      tsp_arg(argv.tsp),
+      argv.ocsp,
+      argv.include_chain,
+      argv.encode_win,
+      argv.time && Number(argv.time),
+      res,
+      req.body.data
+    );
+
+    return ret;
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({
+      error: e.message,
+      stack: e.stack,
+    });
+  }
+});
+
+app.post('/unsign', express.json({ limit: '50MB' }), async (req, res) => {
+  const argv = {
     ca_path: 'CACertificates.p7b',
     input: 'test.txt',
     output: 'test.txt.p7s',
     tsp: 'all',
-    ocsp: 'lax'
-  }
-  try{
-  box = await get_local_box(argv.key, argv.cert, argv.ca_path);
-    ret = await do_parse(
+    ocsp: 'lax',
+  };
+
+  try {
+    const box = await get_local_box(argv.key, argv.cert, argv.ca_path);
+
+    const ret = await do_parse(
       req.body.data,
       res,
       box,
       tsp_arg(argv.tsp),
       argv.ocsp
     );
+
+    return ret;
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({
+      error: e.message,
+      stack: e.stack,
+    });
   }
-  catch (e) {
-    res.status(500).send(e.message);
-  }
-})
+});
 
 async function do_sc(
   shouldSign,
