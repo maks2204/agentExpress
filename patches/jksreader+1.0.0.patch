@@ -1,0 +1,22 @@
+diff --git a/node_modules/jksreader/decode.js b/node_modules/jksreader/decode.js
+index 46b3cff..0fbdc14 100644
+--- a/node_modules/jksreader/decode.js
++++ b/node_modules/jksreader/decode.js
+@@ -1,7 +1,7 @@
+ var sha1 = require('js-sha1');
+ 
+ function encode_utf16(str) {
+-    var buf = new Buffer(str.length * 2);
++    var buf = Buffer.alloc(str.length * 2);
+     for(var i=0;i<str.length;i++) {
+         var code = str.charCodeAt(i);
+         buf[i*2] = (code & 0xFF00) >> 8;
+@@ -16,7 +16,7 @@ function decode(buf, password) {
+   var data = buf.slice(20, buf.length - 20);
+   var check = buf.slice(buf.length - 20);
+ 
+-  var open = new Buffer(data.length);
++  var open = Buffer.alloc(data.length);
+   var pos = 0;
+ 
+   var cur = iv;

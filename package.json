@@ -7,7 +7,8 @@
     "shtest": "bash test/test.sh",
     "test": "jest",
     "cover": "npm run test -- --coverage",
-    "bundle": "webpack"
+    "bundle": "webpack",
+    "postinstall": "patch-package"
   },
   "repository": {
     "type": "git",
@@ -26,6 +27,7 @@
   "homepage": "https://github.com/dstucrypt/agent",
   "devDependencies": {
     "jest": "^30.4.2",
+    "patch-package": "^8.0.1",
     "webpack": "^5.108.4",
     "webpack-cli": "^7.2.1"
   },
