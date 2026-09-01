@@ -1,0 +1,569 @@
+diff --git a/node_modules/jkurwa/dist/index.cjs b/node_modules/jkurwa/dist/index.cjs
+index 2d11459..9347898 100644
+--- a/node_modules/jkurwa/dist/index.cjs
++++ b/node_modules/jkurwa/dist/index.cjs
+@@ -1138,10 +1138,15 @@ var CRLReason = asn1_js.default.define("CRLReason", function() {
+ var ALGORITHMS_IDS = {
+ 	"1 2 804 2 1 1 1 1 2 1": "Gost34311",
+ 	"1 2 804 2 1 1 1 1 1 1 3": "Gost28147-cfb",
++	"1 2 804 2 1 1 1 1 2 2": "Dstu7564",
++	"1 2 804 2 1 1 1 1 2 2 1": "Dstu7564-256",
++	"1 2 804 2 1 1 1 1 2 2 2": "Dstu7564-384",
++	"1 2 804 2 1 1 1 1 2 2 3": "Dstu7564-512",
+ 	"1 2 804 2 1 1 1 1 3 4": "dhSinglePass-cofactorDH-gost34311kdf",
+ 	"1 2 804 2 1 1 1 1 1 1 5": "Gost28147-cfb-wrap",
+ 	"1 2 804 2 1 1 1 1 1 2": "Gost34311-hmac",
+ 	"1 2 804 2 1 1 1 1 3 1 1": "Dstu4145le",
++	"1 2 804 2 1 1 1 1 3 6 1 1": "Dstu4145leWithDstu7564",
+ 	"1 2 840 10045 2 1": "ECDSA",
+ 	"1 2 840 10045 4 3 2": "ECDSA-SHA256"
+ };
+@@ -3149,9 +3154,9 @@ var ESSCertIDv2 = asn1_js.default.define("ESSCertIDv2", function() {
+ var SigningCertificateV2 = asn1_js.default.define("SigningCertificateV2", function() {
+ 	this.seq().obj(this.key("certs").seqof(ESSCertIDv2), this.key("policies").optional().any());
+ });
+-SigningCertificateV2.wrap = function(cert, hash) {
++SigningCertificateV2.wrap = function(cert, hash, hashName) {
+ 	var data = { certs: [{
+-		hashAlgorithm: { algorithm: "Gost34311" },
++		hashAlgorithm: { algorithm: hashName || "Gost34311" },
+ 		certHash: hash,
+ 		issuerSerial: {
+ 			issuer: [{
+@@ -3688,6 +3693,19 @@ function cmp(buf1, buf2) {
+ 	for (idx = 0; idx < buf1.length && idx < buf2.length; idx += 1) xor |= buf1[idx] ^ buf2[idx];
+ 	return xor === 0;
+ }
++function resolveHash(hashes, algo) {
++	if (typeof hashes === "function") {
++		if (algo === "Gost34311" || algo === "Dstu4145le") return hashes;
++		return null;
++	}
++	if (hashes && typeof hashes === "object") return hashes[algo] || null;
++	return null;
++}
++function getDigestAlgo(msg) {
++	if (msg.info && msg.info.digestAlgorithms && msg.info.digestAlgorithms[0] && msg.info.digestAlgorithms[0].algorithm) return msg.info.digestAlgorithms[0].algorithm;
++	if (msg.info && msg.info.signerInfos && msg.info.signerInfos[0] && msg.info.signerInfos[0].digestAlgorithm && msg.info.signerInfos[0].digestAlgorithm.algorithm) return msg.info.signerInfos[0].digestAlgorithm.algorithm;
++	return null;
++}
+ var Attrs = class {
+ 	constructor(list) {
+ 		this.list = list;
+@@ -3931,11 +3949,15 @@ var Message = class Message {
+ 		}
+ 		this.parseAttrs();
+ 	}
+-	mhash(hash_f) {
++	mhash(hashes) {
+ 		let dataToSign;
+ 		if (this.attrs) dataToSign = Attributes.encode(this.attrs, "der");
+ 		else dataToSign = this.info.contentInfo.content;
+-		return hash_f(dataToSign);
++		if (typeof hashes === "function") return hashes(dataToSign);
++		const algo = getDigestAlgo(this);
++		const hashFn = resolveHash(hashes, algo);
++		if (!hashFn) return null;
++		return hashFn(dataToSign);
+ 	}
+ 	parseAttrs() {
+ 		this.pattrs = new SignedAttrs(this.attrs);
+@@ -3945,35 +3967,47 @@ var Message = class Message {
+ 		this.info.signerInfos[0].authenticatedAttributes = this.pattrs.list;
+ 		if (this.puattrs.list.length) this.info.signerInfos[0].unauthenticatedAttributes = this.puattrs.list;
+ 	}
+-	verifyAttrs(hash_f, lookupCert, lookupCA, opts = {}) {
++	verifyAttrs(hashes, lookupCert, lookupCA, opts = {}) {
+ 		if (!this.attrs) return true;
+ 		let ok;
+-		ok = this.verifyAttrDigest(this.pattrs.messageDigest, hash_f);
++		ok = this.verifyAttrDigest(this.pattrs.messageDigest, hashes);
+ 		ok = ok && this.verifySigningTime(this.pattrs.signingTime, lookupCert);
+-		if (useContentTsp(opts.tsp)) ok = ok && this.verifyTimestampToken(this.pattrs.contentTimeStamp, hash_f, lookupCert, lookupCA, "content");
+-		if (useSignatureTsp(opts.tsp)) ok = ok && this.verifyTimestampToken(this.puattrs.timeStampToken, hash_f, lookupCert, lookupCA, "signature");
++		if (useContentTsp(opts.tsp)) ok = ok && this.verifyTimestampToken(this.pattrs.contentTimeStamp, hashes, lookupCert, lookupCA, "content");
++		if (useSignatureTsp(opts.tsp)) ok = ok && this.verifyTimestampToken(this.puattrs.timeStampToken, hashes, lookupCert, lookupCA, "signature");
+ 		return ok;
+ 	}
+-	verifyAttrDigest(dgst, hash_f) {
++	verifyAttrDigest(dgst, hashes) {
+ 		if (!dgst) return false;
++		if (typeof hashes === "function") {
++			const dataToSign = this.info.contentInfo.content;
++			return cmp(dgst, hashes(dataToSign));
++		}
++		const algo = getDigestAlgo(this);
++		const hashFn = resolveHash(hashes, algo);
++		if (!hashFn) return false;
+ 		const dataToSign = this.info.contentInfo.content;
+-		return cmp(dgst, hash_f(dataToSign));
++		return cmp(dgst, hashFn(dataToSign));
+ 	}
+ 	verifySigningTime(time, lookupCert) {
+ 		if (!time) return true;
+ 		const x509 = this.signer(lookupCert);
+ 		return time >= x509.valid.from && time <= x509.valid.to;
+ 	}
+-	verifyTimestampToken(msg, hash_f, lookupCert, lookupCA, imprintOf) {
++	verifyTimestampToken(msg, hashes, lookupCert, lookupCA, imprintOf) {
+ 		if (!msg) return true;
+-		if (!msg.verify(hash_f, lookupCert, lookupCA)) return false;
++		if (!msg.verify(hashes, lookupCert, lookupCA)) return false;
+ 		const token = rfc3161_tsp_default.TSTInfo.decode(msg.content, "der");
++		const certHashes = typeof hashes === "function" ? { Dstu4145le: hashes, Gost34311: hashes } : hashes;
+ 		if (!msg.signer(lookupCert).verify({
+ 			time: token.genTime,
+ 			usage: "timeStamping"
+-		}, { Dstu4145le: hash_f }, lookupCA)) return false;
+-		if (token.messageImprint.hashAlgorithm.algorithm !== "Gost34311") return false;
+-		return cmp(token.messageImprint.hashedMessage, hash_f(this[imprintOf]));
++		}, certHashes, lookupCA)) return false;
++		const algo = token.messageImprint.hashAlgorithm.algorithm;
++		const hashFn = resolveHash(hashes, algo);
++		if (!hashFn) return false;
++		const data = this[imprintOf];
++		if (!data) return false;
++		return cmp(token.messageImprint.hashedMessage, hashFn(data));
+ 	}
+ 	get signature() {
+ 		return this.info.signerInfos[0].encryptedDigest;
+@@ -4017,9 +4051,10 @@ var Message = class Message {
+ 		if (ri.type !== "kari") throw new Message.ENOCERT();
+ 		return ri.value.recipientEncryptedKeys[0].rid;
+ 	}
+-	verify(hash_f, lookupCert, lookupCA, opts = {}) {
+-		const hash = this.mhash(hash_f);
+-		if (!this.verifyAttrs(hash_f, lookupCert, lookupCA, opts)) return false;
++	verify(hashes, lookupCert, lookupCA, opts = {}) {
++		const hash = this.mhash(hashes);
++		if (!hash) return false;
++		if (!this.verifyAttrs(hashes, lookupCert, lookupCA, opts)) return false;
+ 		return this.signer(lookupCert).pubkey.verify(hash, this.signature, "le");
+ 	}
+ 	decrypt(crypter, algo, lookupCert) {
+@@ -4492,10 +4527,12 @@ var Box = class Box {
+ 		}
+ 		if (cachedRes && !cachedRes.ret) return false;
+ 		if (cachedRes && cachedRes.ret === true) return (usage ? cert.canUseFor(usage) : true) && cert.verifyTime(Number(time));
++		const hashMap = this.algo.hashes || (this.algo.hash ? { Gost34311: this.algo.hash, Dstu4145le: this.algo.hash } : {});
++		const hashesForCert = this.algo.hashes ? this.algo.hashes : hashMap;
+ 		const ret = cert.verify({
+ 			time,
+ 			usage
+-		}, { Dstu4145le: this.algo.hash }, this.lookupCA.bind(this));
++		}, hashesForCert, this.lookupCA.bind(this));
+ 		this.verifiedCache[sidHex] = {
+ 			ret,
+ 			ctime: Date.now()
+@@ -4698,7 +4735,8 @@ var Box = class Box {
+ 						help_cert = [...help_cert, ...discoveredCerts];
+ 					}
+ 					try {
+-						signed = msg.verify(_this6.algo.hash, lookup, _this6.lookupCA.bind(_this6), opts);
++						const hashes = _this6.algo.hashes || _this6.algo.hash;
++						signed = msg.verify(hashes, lookup, _this6.lookupCA.bind(_this6), opts);
+ 						x = msg.signer(lookup);
+ 						if (!x.canUseFor("sign")) throw new Message.ENOCERT();
+ 					} catch (e) {
+diff --git a/node_modules/jkurwa/dist/index.mjs b/node_modules/jkurwa/dist/index.mjs
+index a750cc5..7bd1c64 100644
+--- a/node_modules/jkurwa/dist/index.mjs
++++ b/node_modules/jkurwa/dist/index.mjs
+@@ -1110,10 +1110,15 @@ var CRLReason = asn1.define("CRLReason", function() {
+ var ALGORITHMS_IDS = {
+ 	"1 2 804 2 1 1 1 1 2 1": "Gost34311",
+ 	"1 2 804 2 1 1 1 1 1 1 3": "Gost28147-cfb",
++	"1 2 804 2 1 1 1 1 2 2": "Dstu7564",
++	"1 2 804 2 1 1 1 1 2 2 1": "Dstu7564-256",
++	"1 2 804 2 1 1 1 1 2 2 2": "Dstu7564-384",
++	"1 2 804 2 1 1 1 1 2 2 3": "Dstu7564-512",
+ 	"1 2 804 2 1 1 1 1 3 4": "dhSinglePass-cofactorDH-gost34311kdf",
+ 	"1 2 804 2 1 1 1 1 1 1 5": "Gost28147-cfb-wrap",
+ 	"1 2 804 2 1 1 1 1 1 2": "Gost34311-hmac",
+ 	"1 2 804 2 1 1 1 1 3 1 1": "Dstu4145le",
++	"1 2 804 2 1 1 1 1 3 6 1 1": "Dstu4145leWithDstu7564",
+ 	"1 2 840 10045 2 1": "ECDSA",
+ 	"1 2 840 10045 4 3 2": "ECDSA-SHA256"
+ };
+@@ -3121,9 +3126,9 @@ var ESSCertIDv2 = asn1.define("ESSCertIDv2", function() {
+ var SigningCertificateV2 = asn1.define("SigningCertificateV2", function() {
+ 	this.seq().obj(this.key("certs").seqof(ESSCertIDv2), this.key("policies").optional().any());
+ });
+-SigningCertificateV2.wrap = function(cert, hash) {
++SigningCertificateV2.wrap = function(cert, hash, hashName) {
+ 	var data = { certs: [{
+-		hashAlgorithm: { algorithm: "Gost34311" },
++		hashAlgorithm: { algorithm: hashName || "Gost34311" },
+ 		certHash: hash,
+ 		issuerSerial: {
+ 			issuer: [{
+@@ -3660,6 +3665,19 @@ function cmp(buf1, buf2) {
+ 	for (idx = 0; idx < buf1.length && idx < buf2.length; idx += 1) xor |= buf1[idx] ^ buf2[idx];
+ 	return xor === 0;
+ }
++function resolveHash(hashes, algo) {
++	if (typeof hashes === "function") {
++		if (algo === "Gost34311" || algo === "Dstu4145le") return hashes;
++		return null;
++	}
++	if (hashes && typeof hashes === "object") return hashes[algo] || null;
++	return null;
++}
++function getDigestAlgo(msg) {
++	if (msg.info && msg.info.digestAlgorithms && msg.info.digestAlgorithms[0] && msg.info.digestAlgorithms[0].algorithm) return msg.info.digestAlgorithms[0].algorithm;
++	if (msg.info && msg.info.signerInfos && msg.info.signerInfos[0] && msg.info.signerInfos[0].digestAlgorithm && msg.info.signerInfos[0].digestAlgorithm.algorithm) return msg.info.signerInfos[0].digestAlgorithm.algorithm;
++	return null;
++}
+ var Attrs = class {
+ 	constructor(list) {
+ 		this.list = list;
+@@ -3903,11 +3921,15 @@ var Message = class Message {
+ 		}
+ 		this.parseAttrs();
+ 	}
+-	mhash(hash_f) {
++	mhash(hashes) {
+ 		let dataToSign;
+ 		if (this.attrs) dataToSign = Attributes.encode(this.attrs, "der");
+ 		else dataToSign = this.info.contentInfo.content;
+-		return hash_f(dataToSign);
++		if (typeof hashes === "function") return hashes(dataToSign);
++		const algo = getDigestAlgo(this);
++		const hashFn = resolveHash(hashes, algo);
++		if (!hashFn) return null;
++		return hashFn(dataToSign);
+ 	}
+ 	parseAttrs() {
+ 		this.pattrs = new SignedAttrs(this.attrs);
+@@ -3917,35 +3939,47 @@ var Message = class Message {
+ 		this.info.signerInfos[0].authenticatedAttributes = this.pattrs.list;
+ 		if (this.puattrs.list.length) this.info.signerInfos[0].unauthenticatedAttributes = this.puattrs.list;
+ 	}
+-	verifyAttrs(hash_f, lookupCert, lookupCA, opts = {}) {
++	verifyAttrs(hashes, lookupCert, lookupCA, opts = {}) {
+ 		if (!this.attrs) return true;
+ 		let ok;
+-		ok = this.verifyAttrDigest(this.pattrs.messageDigest, hash_f);
++		ok = this.verifyAttrDigest(this.pattrs.messageDigest, hashes);
+ 		ok = ok && this.verifySigningTime(this.pattrs.signingTime, lookupCert);
+-		if (useContentTsp(opts.tsp)) ok = ok && this.verifyTimestampToken(this.pattrs.contentTimeStamp, hash_f, lookupCert, lookupCA, "content");
+-		if (useSignatureTsp(opts.tsp)) ok = ok && this.verifyTimestampToken(this.puattrs.timeStampToken, hash_f, lookupCert, lookupCA, "signature");
++		if (useContentTsp(opts.tsp)) ok = ok && this.verifyTimestampToken(this.pattrs.contentTimeStamp, hashes, lookupCert, lookupCA, "content");
++		if (useSignatureTsp(opts.tsp)) ok = ok && this.verifyTimestampToken(this.puattrs.timeStampToken, hashes, lookupCert, lookupCA, "signature");
+ 		return ok;
+ 	}
+-	verifyAttrDigest(dgst, hash_f) {
++	verifyAttrDigest(dgst, hashes) {
+ 		if (!dgst) return false;
++		if (typeof hashes === "function") {
++			const dataToSign = this.info.contentInfo.content;
++			return cmp(dgst, hashes(dataToSign));
++		}
++		const algo = getDigestAlgo(this);
++		const hashFn = resolveHash(hashes, algo);
++		if (!hashFn) return false;
+ 		const dataToSign = this.info.contentInfo.content;
+-		return cmp(dgst, hash_f(dataToSign));
++		return cmp(dgst, hashFn(dataToSign));
+ 	}
+ 	verifySigningTime(time, lookupCert) {
+ 		if (!time) return true;
+ 		const x509 = this.signer(lookupCert);
+ 		return time >= x509.valid.from && time <= x509.valid.to;
+ 	}
+-	verifyTimestampToken(msg, hash_f, lookupCert, lookupCA, imprintOf) {
++	verifyTimestampToken(msg, hashes, lookupCert, lookupCA, imprintOf) {
+ 		if (!msg) return true;
+-		if (!msg.verify(hash_f, lookupCert, lookupCA)) return false;
++		if (!msg.verify(hashes, lookupCert, lookupCA)) return false;
+ 		const token = rfc3161_tsp_default.TSTInfo.decode(msg.content, "der");
++		const certHashes = typeof hashes === "function" ? { Dstu4145le: hashes, Gost34311: hashes } : hashes;
+ 		if (!msg.signer(lookupCert).verify({
+ 			time: token.genTime,
+ 			usage: "timeStamping"
+-		}, { Dstu4145le: hash_f }, lookupCA)) return false;
+-		if (token.messageImprint.hashAlgorithm.algorithm !== "Gost34311") return false;
+-		return cmp(token.messageImprint.hashedMessage, hash_f(this[imprintOf]));
++		}, certHashes, lookupCA)) return false;
++		const algo = token.messageImprint.hashAlgorithm.algorithm;
++		const hashFn = resolveHash(hashes, algo);
++		if (!hashFn) return false;
++		const data = this[imprintOf];
++		if (!data) return false;
++		return cmp(token.messageImprint.hashedMessage, hashFn(data));
+ 	}
+ 	get signature() {
+ 		return this.info.signerInfos[0].encryptedDigest;
+@@ -3989,9 +4023,10 @@ var Message = class Message {
+ 		if (ri.type !== "kari") throw new Message.ENOCERT();
+ 		return ri.value.recipientEncryptedKeys[0].rid;
+ 	}
+-	verify(hash_f, lookupCert, lookupCA, opts = {}) {
+-		const hash = this.mhash(hash_f);
+-		if (!this.verifyAttrs(hash_f, lookupCert, lookupCA, opts)) return false;
++	verify(hashes, lookupCert, lookupCA, opts = {}) {
++		const hash = this.mhash(hashes);
++		if (!hash) return false;
++		if (!this.verifyAttrs(hashes, lookupCert, lookupCA, opts)) return false;
+ 		return this.signer(lookupCert).pubkey.verify(hash, this.signature, "le");
+ 	}
+ 	decrypt(crypter, algo, lookupCert) {
+@@ -4464,10 +4499,12 @@ var Box = class Box {
+ 		}
+ 		if (cachedRes && !cachedRes.ret) return false;
+ 		if (cachedRes && cachedRes.ret === true) return (usage ? cert.canUseFor(usage) : true) && cert.verifyTime(Number(time));
++		const hashMap = this.algo.hashes || (this.algo.hash ? { Gost34311: this.algo.hash, Dstu4145le: this.algo.hash } : {});
++		const hashesForCert = this.algo.hashes ? this.algo.hashes : hashMap;
+ 		const ret = cert.verify({
+ 			time,
+ 			usage
+-		}, { Dstu4145le: this.algo.hash }, this.lookupCA.bind(this));
++		}, hashesForCert, this.lookupCA.bind(this));
+ 		this.verifiedCache[sidHex] = {
+ 			ret,
+ 			ctime: Date.now()
+@@ -4670,7 +4707,8 @@ var Box = class Box {
+ 						help_cert = [...help_cert, ...discoveredCerts];
+ 					}
+ 					try {
+-						signed = msg.verify(_this6.algo.hash, lookup, _this6.lookupCA.bind(_this6), opts);
++						const hashes = _this6.algo.hashes || _this6.algo.hash;
++						signed = msg.verify(hashes, lookup, _this6.lookupCA.bind(_this6), opts);
+ 						x = msg.signer(lookup);
+ 						if (!x.canUseFor("sign")) throw new Message.ENOCERT();
+ 					} catch (e) {
+diff --git a/node_modules/jkurwa/lib/app/ctx.js b/node_modules/jkurwa/lib/app/ctx.js
+index 17f8be0..d2bdfff 100644
+--- a/node_modules/jkurwa/lib/app/ctx.js
++++ b/node_modules/jkurwa/lib/app/ctx.js
+@@ -258,9 +258,12 @@ class Box {
+       );
+     }
+ 
++    const hashMap = this.algo.hashes || (this.algo.hash ? { Gost34311: this.algo.hash, Dstu4145le: this.algo.hash } : {});
++    // Prefer full hashes map when available, fallback for old algo objects
++    const hashesForCert = this.algo.hashes ? this.algo.hashes : hashMap;
+     const ret = cert.verify(
+       { time, usage },
+-      { Dstu4145le: this.algo.hash },
++      hashesForCert,
+       this.lookupCA.bind(this)
+     );
+     this.verifiedCache[sidHex] = { ret, ctime: Date.now() };
+@@ -548,8 +551,9 @@ class Box {
+         }
+ 
+         try {
++          const hashes = this.algo.hashes || this.algo.hash;
+           signed = msg.verify(
+-            this.algo.hash,
++            hashes,
+             lookup,
+             this.lookupCA.bind(this),
+             opts
+diff --git a/node_modules/jkurwa/lib/models/Message.js b/node_modules/jkurwa/lib/models/Message.js
+index e3be76e..1b7369b 100644
+--- a/node_modules/jkurwa/lib/models/Message.js
++++ b/node_modules/jkurwa/lib/models/Message.js
+@@ -24,6 +24,27 @@ function cmp(buf1, buf2) {
+   return xor === 0;
+ }
+ 
++function resolveHash(hashes, algo) {
++  if (typeof hashes === "function") {
++    if (algo === "Gost34311" || algo === "Dstu4145le") return hashes;
++    return null;
++  }
++  if (hashes && typeof hashes === "object") {
++    return hashes[algo] || null;
++  }
++  return null;
++}
++
++function getDigestAlgo(msg) {
++  if (msg.info && msg.info.digestAlgorithms && msg.info.digestAlgorithms[0] && msg.info.digestAlgorithms[0].algorithm) {
++    return msg.info.digestAlgorithms[0].algorithm;
++  }
++  if (msg.info && msg.info.signerInfos && msg.info.signerInfos[0] && msg.info.signerInfos[0].digestAlgorithm && msg.info.signerInfos[0].digestAlgorithm.algorithm) {
++    return msg.info.signerInfos[0].digestAlgorithm.algorithm;
++  }
++  return null;
++}
++
+ class Attrs {
+   constructor(list) {
+     this.list = list;
+@@ -357,14 +378,20 @@ class Message {
+     this.parseAttrs();
+   }
+ 
+-  mhash(hash_f) {
++  mhash(hashes) {
+     let dataToSign;
+     if (this.attrs) {
+       dataToSign = dstszi2010.Attributes.encode(this.attrs, "der");
+     } else {
+       dataToSign = this.info.contentInfo.content;
+     }
+-    return hash_f(dataToSign);
++    if (typeof hashes === "function") {
++      return hashes(dataToSign);
++    }
++    const algo = getDigestAlgo(this);
++    const hashFn = resolveHash(hashes, algo);
++    if (!hashFn) return null;
++    return hashFn(dataToSign);
+   }
+ 
+   parseAttrs() {
+@@ -379,20 +406,20 @@ class Message {
+     }
+   }
+ 
+-  verifyAttrs(hash_f, lookupCert, lookupCA, opts = {}) {
++  verifyAttrs(hashes, lookupCert, lookupCA, opts = {}) {
+     if (!this.attrs) {
+       return true;
+     }
+ 
+     let ok;
+-    ok = this.verifyAttrDigest(this.pattrs.messageDigest, hash_f);
++    ok = this.verifyAttrDigest(this.pattrs.messageDigest, hashes);
+     ok = ok && this.verifySigningTime(this.pattrs.signingTime, lookupCert);
+     if (useContentTsp(opts.tsp)) {
+       ok =
+         ok &&
+         this.verifyTimestampToken(
+           this.pattrs.contentTimeStamp,
+-          hash_f,
++          hashes,
+           lookupCert,
+           lookupCA,
+           "content"
+@@ -403,7 +430,7 @@ class Message {
+         ok &&
+         this.verifyTimestampToken(
+           this.puattrs.timeStampToken,
+-          hash_f,
++          hashes,
+           lookupCert,
+           lookupCA,
+           "signature"
+@@ -413,12 +440,20 @@ class Message {
+     return ok;
+   }
+ 
+-  verifyAttrDigest(dgst, hash_f) {
++  verifyAttrDigest(dgst, hashes) {
+     if (!dgst) {
+       return false;
+     }
++    if (typeof hashes === "function") {
++      const dataToSign = this.info.contentInfo.content;
++      const hashbuf = hashes(dataToSign);
++      return cmp(dgst, hashbuf);
++    }
++    const algo = getDigestAlgo(this);
++    const hashFn = resolveHash(hashes, algo);
++    if (!hashFn) return false;
+     const dataToSign = this.info.contentInfo.content;
+-    const hashbuf = hash_f(dataToSign);
++    const hashbuf = hashFn(dataToSign);
+     return cmp(dgst, hashbuf);
+   }
+ 
+@@ -430,30 +465,35 @@ class Message {
+     return time >= x509.valid.from && time <= x509.valid.to;
+   }
+ 
+-  verifyTimestampToken(msg, hash_f, lookupCert, lookupCA, imprintOf) {
++  verifyTimestampToken(msg, hashes, lookupCert, lookupCA, imprintOf) {
+     if (!msg) {
+       return true;
+     }
+-    const isSigned = msg.verify(hash_f, lookupCert, lookupCA);
++    const isSigned = msg.verify(hashes, lookupCert, lookupCA);
+     if (!isSigned) {
+       return false;
+     }
+     const token = rfc3161.TSTInfo.decode(msg.content, "der");
++    const certHashes = typeof hashes === "function" ? { Dstu4145le: hashes, Gost34311: hashes } : hashes;
+     const signerValid = msg
+       .signer(lookupCert)
+       .verify(
+         { time: token.genTime, usage: "timeStamping" },
+-        { Dstu4145le: hash_f },
++        certHashes,
+         lookupCA
+       );
+     if (!signerValid) {
+       return false;
+     }
+ 
+-    if (token.messageImprint.hashAlgorithm.algorithm !== "Gost34311") {
++    const algo = token.messageImprint.hashAlgorithm.algorithm;
++    const hashFn = resolveHash(hashes, algo);
++    if (!hashFn) {
+       return false;
+     }
+-    return cmp(token.messageImprint.hashedMessage, hash_f(this[imprintOf]));
++    const data = this[imprintOf];
++    if (!data) return false;
++    return cmp(token.messageImprint.hashedMessage, hashFn(data));
+   }
+ 
+   get signature() {
+@@ -529,10 +569,12 @@ class Message {
+     return ri.value.recipientEncryptedKeys[0].rid;
+   }
+ 
+-  verify(hash_f, lookupCert, lookupCA, opts = {}) {
+-    const hash = this.mhash(hash_f);
+-
+-    if (!this.verifyAttrs(hash_f, lookupCert, lookupCA, opts)) {
++  verify(hashes, lookupCert, lookupCA, opts = {}) {
++    const hash = this.mhash(hashes);
++    if (!hash) {
++      return false;
++    }
++    if (!this.verifyAttrs(hashes, lookupCert, lookupCA, opts)) {
+       return false;
+     }
+     return this.signer(lookupCert).pubkey.verify(hash, this.signature, "le");
+diff --git a/node_modules/jkurwa/lib/spec/rfc3280.js b/node_modules/jkurwa/lib/spec/rfc3280.js
+index 0840dbe..1c3c3b5 100644
+--- a/node_modules/jkurwa/lib/spec/rfc3280.js
++++ b/node_modules/jkurwa/lib/spec/rfc3280.js
+@@ -19,10 +19,15 @@ export { CRLReason };
+ var ALGORITHMS_IDS = {
+   "1 2 804 2 1 1 1 1 2 1": "Gost34311",
+   "1 2 804 2 1 1 1 1 1 1 3": "Gost28147-cfb",
++  "1 2 804 2 1 1 1 1 2 2": "Dstu7564",
++  "1 2 804 2 1 1 1 1 2 2 1": "Dstu7564-256",
++  "1 2 804 2 1 1 1 1 2 2 2": "Dstu7564-384",
++  "1 2 804 2 1 1 1 1 2 2 3": "Dstu7564-512",
+   "1 2 804 2 1 1 1 1 3 4": "dhSinglePass-cofactorDH-gost34311kdf",
+   "1 2 804 2 1 1 1 1 1 1 5": "Gost28147-cfb-wrap",
+   "1 2 804 2 1 1 1 1 1 2": "Gost34311-hmac",
+   "1 2 804 2 1 1 1 1 3 1 1": "Dstu4145le",
++  "1 2 804 2 1 1 1 1 3 6 1 1": "Dstu4145leWithDstu7564",
+   "1 2 840 10045 2 1": "ECDSA",
+   "1 2 840 10045 4 3 2": "ECDSA-SHA256"
+ };
+diff --git a/node_modules/jkurwa/lib/spec/rfc5035-certid.js b/node_modules/jkurwa/lib/spec/rfc5035-certid.js
+index 3067e2e..8eeebe6 100644
+--- a/node_modules/jkurwa/lib/spec/rfc5035-certid.js
++++ b/node_modules/jkurwa/lib/spec/rfc5035-certid.js
+@@ -48,10 +48,10 @@ var SigningCertificateV2 = asn1.define("SigningCertificateV2", function() {
+       .any()
+   );
+ });
+-SigningCertificateV2.wrap = function(cert, hash) {
++SigningCertificateV2.wrap = function(cert, hash, hashName) {
+   var idv2 = {
+     hashAlgorithm: {
+-      algorithm: "Gost34311"
++      algorithm: hashName || "Gost34311"
+     },
+     certHash: hash,
+     issuerSerial: {

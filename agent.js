@@ -4,10 +4,8 @@ const proxy = require("./lib/frame/proxy.js");
 const http = require("./lib/http");
 const fs = require("fs");
 const encoding = require("encoding");
-const gost89 = require("gost89");
+const { algos } = require("dstucrypt-algos");
 const jk = require("jkurwa");
-
-const algos = gost89.compat.algos;
 const Certificate = jk.models.Certificate;
 const Priv = jk.models.Priv;
 const Box = jk.Box;
@@ -204,6 +202,10 @@ app.post('/sign', express.json({ limit: '50MB' }), async (req, res) => {
 });
 
 app.post('/unsign', express.json({ limit: '50MB' }), async (req, res) => {
+  if (typeof req.body?.data !== 'string' || req.body.data.length === 0) {
+    return res.status(400).json({ error: 'Missing or invalid string field: data' });
+  }
+
   const argv = {
     ca_path: 'CACertificates.p7b',
     input: 'test.txt',
@@ -358,13 +360,12 @@ async function do_parse(inputF, outputF, box, tsp, ocsp) {
   const rpipe = textinfo.pipe || [];
 
   let isWin = false;
-  let isErr = false;
+  let unwrapError;
   rpipe.forEach(function (step) {
     const x = step.cert;
     const tr = (step.transport ? step.headers : {}) || {};
     if (step.error) {
-      isErr = true;
-      error("Error occured during unwrap: " + step.error);
+      unwrapError = step;
       return;
     }
     if (tr.ENCODING === "WIN") {
@@ -420,12 +421,84 @@ async function do_parse(inputF, outputF, box, tsp, ocsp) {
     }
   });
 
-  if (isErr === false && outputF !== null) {
+  if (unwrapError && outputF && typeof outputF.status === 'function') {
+    const reason = unwrapError.broken_sign
+      ? 'Signature does not match the signed content'
+      : unwrapError.broken_cert
+        ? 'Signer certificate verification failed'
+        : 'Signature container could not be verified';
+    const diagnostics = unwrapError.broken_sign
+      ? diagnoseSignature(content, box)
+      : undefined;
+    error(
+      `Error occurred during unwrap: ${unwrapError.error}. ${reason}`,
+      diagnostics ? JSON.stringify(diagnostics) : ''
+    );
+    return outputF.status(422).json({
+      error: unwrapError.error,
+      reason,
+      ...(diagnostics && { diagnostics }),
+    });
+  }
+
+  if (!unwrapError && outputF !== null) {
     //await output(outputF, textinfo.content, isWin);
     outputF.status(200).json({base64: textinfo.content.toString("base64")});
   }
 
   return true;
+}
+
+function diagnoseSignature(content, box) {
+  try {
+    const message = new jk.models.Message(content);
+    const lookupCert = (query) => box.lookupCert([], query);
+    const algo = message.info?.signerInfos?.[0]?.digestAlgorithm?.algorithm;
+    const hashes = box.algo.hashes || (box.algo.hash ? { Gost34311: box.algo.hash, Dstu4145le: box.algo.hash } : null);
+    if (!hashes) {
+      return { diagnosticError: 'No hash algorithms available in Box' };
+    }
+    const hashFn = algo ? hashes[algo] : null;
+    if (!hashFn) {
+      return { diagnosticError: `Unsupported digest algorithm: ${algo || 'unknown'}`, digestAlgorithm: algo };
+    }
+    let signer;
+    try {
+      signer = message.signer(lookupCert);
+    } catch (e) {
+      return { diagnosticError: e.message, digestAlgorithm: algo };
+    }
+    const hash = message.mhash(hashes);
+    if (!hash) {
+      return { diagnosticError: `Cannot compute mhash for algorithm: ${algo}`, digestAlgorithm: algo, mhashError: true };
+    }
+    const expectedContentDigest = message.pattrs.messageDigest;
+    const actualContentDigest = hashFn(message.content);
+    if (!expectedContentDigest || !actualContentDigest) {
+      return { diagnosticError: 'Missing digest', digestAlgorithm: algo };
+    }
+    return {
+      digestAlgorithm: algo,
+      contentLength: message.content.length,
+      expectedContentDigest: expectedContentDigest.toString('hex'),
+      actualContentDigest: actualContentDigest.toString('hex'),
+      reversedContentDigestValid: expectedContentDigest.equals(
+        Buffer.from(actualContentDigest).reverse()
+      ),
+      contentDigestValid: expectedContentDigest.equals(actualContentDigest),
+      signingTimeValid: message.verifySigningTime(
+        message.pattrs.signingTime,
+        lookupCert
+      ),
+      cryptographicSignatureValid: signer.pubkey.verify(
+        hash,
+        message.signature,
+        'le'
+      ),
+    };
+  } catch (diagnosticError) {
+    return { diagnosticError: diagnosticError.message };
+  }
 }
 
 async function unprotect(key, outputF) {
